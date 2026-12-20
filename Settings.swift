@@ -28,12 +28,16 @@ struct SettingsApp: App {
 struct Panel: View {
     @AppStorage("status", store: store) private var status = ""
     @AppStorage("paused", store: store) private var paused = false
+    @AppStorage("threeFingerDrag", store: store) private var threeDrag = false
     @AppStorage("cornerApp", store: store) private var cornerApp = "/System/Applications/Launchpad.app"
     @State private var atLogin = SMAppService.mainApp.status == .enabled
 
     private let edges = [("volume", L("Volume", "Volume")), ("brightness", L("Luminosité", "Brightness")), ("none", L("Rien", "Nothing"))]
     private let corners = [("open-app", L("Ouvrir une app", "Open an app")), ("mute", L("Couper le son", "Mute")),
                            ("screenshot", L("Capture d’écran", "Screenshot")), ("minimize", L("Réduire la fenêtre", "Minimize window")), ("none", L("Clic normal", "Normal click"))]
+
+    private let slides = [("spotlight", L("Recherche Spotlight", "Spotlight search")), ("control-center", L("Centre de contrôle", "Control Center")),
+                          ("open-app", L("Ouvrir une app", "Open an app")), ("none", L("Rien", "Nothing"))]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -57,7 +61,9 @@ struct Panel: View {
                 GestureRow(L("Toucher pour cliquer", "Tap to click"), key: "tap")
                 GestureRow(L("Zoom à 2 doigts", "2-finger zoom"), key: "zoom")
                 GestureRow(L("Double toucher à 2 doigts : zoom", "2-finger double tap: zoom"), key: "smartZoom")
-                GestureRow(L("3 doigts ← → : bureaux", "3 fingers ← →: desktops"), key: "desktops")
+                GestureRow(L("2 doigts depuis le bord droit : notifications", "2 fingers from the right edge: notifications"), key: "notifications")
+                GestureRow(L("3 doigts : déplacer fenêtres et texte", "3 fingers: drag windows and text"), key: "threeFingerDrag", initial: false)
+                GestureRow(L("3 doigts ← → : bureaux", "3 fingers ← →: desktops"), key: "desktops").disabled(threeDrag)
                 GestureRow(L("3 doigts ↑ ↓, 4 doigts ↑ : fenêtres", "3 fingers ↑ ↓, 4 fingers ↑: windows"), key: "overview")
                 GestureRow(L("Toucher à 3 doigts : clic du milieu", "3-finger tap: middle click"), key: "middleClick")
                 GestureRow(L("4 doigts ← → : onglets", "4 fingers ← →: tabs"), key: "tabs")
@@ -68,10 +74,11 @@ struct Panel: View {
             Divider()
             ChoiceRow(title: L("Bord gauche", "Left edge"), key: "edgeLeft", initial: "brightness", choices: edges)
             ChoiceRow(title: L("Bord droit", "Right edge"), key: "edgeRight", initial: "volume", choices: edges)
+            ChoiceRow(title: L("2 doigts, bord gauche", "2 fingers, left edge"), key: "slideLeft", initial: "spotlight", choices: slides)
             ChoiceRow(title: L("Coin haut gauche", "Top left corner"), key: "cornerLeft", initial: "open-app", choices: corners)
             ChoiceRow(title: L("Coin haut droit", "Top right corner"), key: "cornerRight", initial: "mute", choices: corners)
             HStack {
-                Text(L("App des coins", "Corner app"))
+                Text(L("App à ouvrir", "App to open"))
                 Spacer()
                 Button(FileManager.default.displayName(atPath: cornerApp)) { chooseApp() }
             }
@@ -83,7 +90,7 @@ struct Panel: View {
             }
         }
         .padding(14)
-        .frame(width: 320)
+        .frame(width: 340)
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification, object: store)) { _ in notifyTrackpad() }
         .onChange(of: atLogin) { _, wanted in
             try? wanted ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
@@ -135,9 +142,9 @@ struct GestureRow: View {
     let title: String
     @AppStorage private var on: Bool
 
-    init(_ title: String, key: String) {
+    init(_ title: String, key: String, initial: Bool = true) {
         self.title = title
-        _on = AppStorage(wrappedValue: true, key, store: store)
+        _on = AppStorage(wrappedValue: initial, key, store: store)
     }
 
     var body: some View { Toggle(title, isOn: $on) }

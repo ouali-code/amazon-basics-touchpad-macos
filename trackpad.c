@@ -88,15 +88,17 @@ static void button(int b, bool down) {
 }
 
 // ---- shortcuts ----
-enum { A_NONE, A_VOLUP, A_VOLDOWN, A_MUTE, A_NEWTAB, A_SHOT, A_NEXTTAB, A_PREVTAB, A_MINIMIZE, A_SMARTZOOM, A_APP, A_LIGHTUP, A_LIGHTDOWN, A_COUNT };
-static const char *actionNames[] = { "none", "volume-up", "volume-down", "mute", "middle-click", "screenshot", "next-tab", "previous-tab", "minimize", "smart-zoom", "open-app", "brighter", "darker" };
+enum { A_NONE, A_VOLUP, A_VOLDOWN, A_MUTE, A_NEWTAB, A_SHOT, A_NEXTTAB, A_PREVTAB, A_MINIMIZE, A_SMARTZOOM, A_APP, A_LIGHTUP, A_LIGHTDOWN, A_NOTIF, A_SPOTLIGHT, A_CONTROL, A_COUNT };
+static const char *actionNames[] = { "none", "volume-up", "volume-down", "mute", "middle-click", "screenshot", "next-tab", "previous-tab", "minimize", "smart-zoom", "open-app", "brighter", "darker", "notifications", "spotlight", "control-center" };
 
 // ---- settings: written by the settings app (Settings.swift), read again each time it says they changed ----
 #define PREFS CFSTR("local.amazon-touchpad")
-enum { G_DESKTOPS, G_OVERVIEW, G_TABS, G_MINIMIZE, G_APPS, G_ZOOM, G_SMARTZOOM, G_MIDDLE, G_SHOT, G_COUNT };
-static NSString *const gestureKeys[] = { @"desktops", @"overview", @"tabs", @"minimize", @"apps", @"zoom", @"smartZoom", @"middleClick", @"screenshot" };
-static bool on[G_COUNT] = { [0 ... G_COUNT - 1] = true };
+enum { G_DESKTOPS, G_OVERVIEW, G_TABS, G_MINIMIZE, G_APPS, G_ZOOM, G_SMARTZOOM, G_MIDDLE, G_SHOT, G_NOTIF, G_COUNT };
+static NSString *const gestureKeys[] = { @"desktops", @"overview", @"tabs", @"minimize", @"apps", @"zoom", @"smartZoom", @"middleClick", @"screenshot", @"notifications" };
+static bool on[G_COUNT] = { [0 ... G_COUNT - 1] = true }, threeDrag;     // threeDrag: three fingers drag instead of changing desktop
 static int edgeUp[2] = { A_LIGHTUP, A_VOLUP }, edgeDown[2] = { A_LIGHTDOWN, A_VOLDOWN }, cornerAct[2] = { A_APP, A_MUTE };   // left, right
+static int slideLeft = A_SPOTLIGHT;      // two fingers in from the left edge
+static int actionNamed(NSString *name) { for (int a = 1; a < A_COUNT; a++) if ([name isEqual:@(actionNames[a])]) return a; return A_NONE; }
 static NSString *cornerApp = @"/System/Applications/Launchpad.app";
 
 static id pref(NSString *k, Class type) { id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)k, PREFS)); return [v isKindOfClass:type] ? v : nil; }
@@ -104,15 +106,15 @@ static double number(NSString *k, double missing) { NSNumber *v = pref(k, NSNumb
 static void loadSettings(void) {
     CFPreferencesAppSynchronize(PREFS);
     pointerSpeed = fmin(fmax(number(@"pointer", 1), 0.25), 4); scrollSpeed = fmin(fmax(number(@"scroll", 1), 0.25), 4);
-    tapToClick = number(@"tap", 1);
+    tapToClick = number(@"tap", 1); threeDrag = number(@"threeFingerDrag", 0);
     for (int i = 0; i < G_COUNT; i++) on[i] = number(gestureKeys[i], 1);
     for (int i = 0; i < 2; i++) {
         NSString *edge = pref(i ? @"edgeRight" : @"edgeLeft", NSString.class) ?: (i ? @"volume" : @"brightness");
         bool volume = [edge isEqual:@"volume"], bright = [edge isEqual:@"brightness"];
         edgeUp[i] = volume ? A_VOLUP : bright ? A_LIGHTUP : A_NONE; edgeDown[i] = volume ? A_VOLDOWN : bright ? A_LIGHTDOWN : A_NONE;
-        NSString *corner = pref(i ? @"cornerRight" : @"cornerLeft", NSString.class) ?: (i ? @"mute" : @"open-app");
-        cornerAct[i] = A_NONE; for (int a = 1; a < A_COUNT; a++) if ([corner isEqual:@(actionNames[a])]) cornerAct[i] = a;
+        cornerAct[i] = actionNamed(pref(i ? @"cornerRight" : @"cornerLeft", NSString.class) ?: (i ? @"mute" : @"open-app"));
     }
+    slideLeft = actionNamed(pref(@"slideLeft", NSString.class) ?: @"spotlight");
     cornerApp = pref(@"cornerApp", NSString.class) ?: @"/System/Applications/Launchpad.app";
 }
 static void setStatus(CFStringRef s) { CFPreferencesSetAppValue(CFSTR("status"), s, PREFS); CFPreferencesAppSynchronize(PREFS); }
@@ -182,6 +184,9 @@ static void act(int a) {
         case A_MUTE: mediaKey(7); break;
         case A_LIGHTUP: light(1); break;
         case A_LIGHTDOWN: light(-1); break;
+        case A_NOTIF: key(45, kCGEventFlagMaskSecondaryFn); break;   // Globe + N
+        case A_CONTROL: key(8, kCGEventFlagMaskSecondaryFn); break;  // Globe + C
+        case A_SPOTLIGHT: key(49, kCGEventFlagMaskCommand); break;
         case A_SHOT: key(21, kCGEventFlagMaskCommand | kCGEventFlagMaskShift); break;
         case A_NEXTTAB: key(48, kCGEventFlagMaskControl); break;
         case A_PREVTAB: key(48, kCGEventFlagMaskControl | kCGEventFlagMaskShift); break;
@@ -268,9 +273,10 @@ static void momentumTick(double t) {
 static Frame prev;
 static struct { bool active, scrolling, moved, clicked; int maxN, lock; double t0, travel[8], ax, ay, vx, vy, lastMove, scrollEnd, pressTravel;
     bool multi, zooming; int axis; double mx, my, ofs, ov, d0, dist;
-    int fingers, side, edge; bool tabs, done; double pairT, grow, land, axisT, x0, y0, ey, step; } g;
+    int fingers, side, edge; bool tabs, done, drag; int inward; double dragT, pairT, grow, land, axisT, x0, y0, ey, step; } g;
 #define SWIPE_MM 55.0                                            // finger travel for one full desktop
 static void gestureEnd(void) {
+    if (g.drag) { g.drag = false; button(0, false); lastClickT = -10; }   // never half of a double click
     if (g.axis) { swipeEvent(g.axis, g.ofs, g.ov, 4); g.axis = 0; }
     if (g.zooming) { zoomEvent(0, 4); g.zooming = false; }
 }
@@ -295,7 +301,7 @@ static double spreadOf(const Contact *c, int n) {                 // mean distan
 static void multiEnd(void) {                                     // one line per gesture in the log: shows what the fingers really did
     if (g.fingers && (g.axis || g.tabs || g.done || hypot(g.mx, g.my) > 2 || fabs(g.grow) > 2))
         if (!dryRun) printf("gesture: %d fingers, right %.0f down %.0f spread %.0f mm -> %s\n", g.fingers, g.mx, g.my, g.grow,
-            g.axis == 1 ? "desktop" : g.axis == 2 ? "vertical" : g.axis == 3 ? "pinch" : g.tabs ? "tabs" : g.done ? "minimize" : "nothing");
+            g.axis == 1 ? "desktop" : g.axis == 2 ? "vertical" : g.axis == 3 ? "pinch" : g.drag ? "drag" : g.tabs ? "tabs" : g.done ? "minimize" : "nothing");
     gestureEnd(); g.fingers = 0; g.tabs = g.done = false; g.mx = g.my = g.grow = 0;
 }
 
@@ -331,6 +337,7 @@ static void handle(const Frame *f) {
 
     if (pairOf(f) && prev.n == 2) g.pairT += dt;
     if (f->button && !prev.button) {
+        if (g.drag) gestureEnd();
         scrollEnd(f->t, false); momentumStop(); g.clicked = true; g.pressTravel = 0; int b = pickButton(f); if (b && !dryRun) printf("right click: two-finger press, %.0f mm apart\n", hypot(f->c[0].x - f->c[1].x, f->c[0].y - f->c[1].y)); button(b, true);
     } else if (!f->button && prev.button && heldButton >= 0) button(heldButton, false);
 
@@ -340,16 +347,19 @@ static void handle(const Frame *f) {
         if (f->n > g.fingers) {                                  // the most fingers seen counts: one may land late or drop out for a moment
             bool late = g.axis && g.fingers == 3 && f->t - g.axisT < 0.35 && !(g.axis == 2 && g.my < 0);
             if (late) { swipeEvent(g.axis, 0, 0, 4); g.axis = 0; }   // started as three fingers: take it back
+            if (g.drag && f->t - g.axisT < 0.2) gestureEnd();     // four fingers after all; later it is only a thumb
             g.fingers = f->n; g.land = f->t;
         }
+        if (g.drag) g.dragT = f->t;
         if (m >= 2 && !g.done) {
             double dx = sx / m, dy = sy / m, dr = spreadOf(is, m) - spreadOf(was, m); g.mx += dx; g.my += dy; g.grow += dr;
             double slide = hypot(g.mx, g.my), grow = fabs(g.grow); bool four = g.fingers >= 4;
-            if (!g.axis && !g.tabs && f->t - g.land > (four ? 0.015 : 0.045)) {
+            if (!g.axis && !g.tabs && !g.drag && f->t - g.land > (four ? 0.015 : 0.045)) {
                 if (four && grow > 5 && grow > slide) { if (on[G_APPS]) { g.axis = 3; g.ofs = copysign(0.02, -g.grow); } }
                 else if (slide > (four ? 5 : 3) && slide > grow) {
                     bool hor = fabs(g.mx) > fabs(g.my); g.moved = true;
-                    if (four && hor) { if (on[G_TABS]) { g.tabs = true; g.step = copysign(TAB_MM * 0.6, g.mx) - dx; } }
+                    if (!four && threeDrag) { g.drag = true; g.axisT = g.dragT = f->t; lastClickT = -10; button(0, true); }
+                    else if (four && hor) { if (on[G_TABS]) { g.tabs = true; g.step = copysign(TAB_MM * 0.6, g.mx) - dx; } }
                     else if (four && g.my > 0) { if (on[G_MINIMIZE] && g.my > 12) { g.done = true; act(A_MINIMIZE); } }
                     else if (on[hor ? G_DESKTOPS : G_OVERVIEW]) { g.axis = hor ? 1 : 2; g.ofs = copysign(0.02, (hor ? -g.mx : -g.my) * (naturalScroll || !hor ? 1 : -1)); }
                 }
@@ -358,20 +368,24 @@ static void handle(const Frame *f) {
                 double d = g.axis == 3 ? -dr / 22 : (g.axis == 1 ? -dx : -dy) / SWIPE_MM * (naturalScroll || g.axis == 2 ? 1 : -1);
                 g.ofs += d; g.ov += 0.4 * (d / dt - g.ov); if (d != 0) swipeEvent(g.axis, g.ofs, 0, 2);
             }
+            if (g.drag) { double gain = pointerSpeed * (6 + 14 * fmin(hypot(dx, dy) / dt / 350, 1)); moveBy(dx * gain, dy * gain); }
             if (g.tabs) {
                 g.step += dx;
                 if (fabs(g.step) >= TAB_MM) { act(g.step > 0 ? A_NEXTTAB : A_PREVTAB); g.step -= copysign(TAB_MM, g.step); }
             }
         }
     } else if (g.multi && !f->button) {                          // fingers leaving after a gesture: no stray scroll or move
-        multiEnd();
+        if (!g.drag || !f->n || f->t - g.dragT > 0.1) multiEnd();   // a finger may drop out for a moment while dragging
     } else if (f->button) {                                      // dragging: follow the moving finger
         g.pressTravel += best > 0 ? best : 0;
         if (best > 0 && g.pressTravel > 1.0) { double gain = pointerSpeed * (6 + 14 * fmin(best / dt / 350, 1)); moveBy(bx * gain, by * gain); }
     } else if (f->n == 2) {
         g.edge = 0;
+        if (prev.n < 2) g.inward = on[G_NOTIF] && fmax(f->c[0].x, f->c[1].x) > PAD_W - 10 ? -1 : slideLeft && fmin(f->c[0].x, f->c[1].x) < 10 ? 1 : 0;
         if (m == 2) {
             double dx = sx / 2, dy = sy / 2; g.ax += dx; g.ay += dy;
+            if (g.inward && (g.ax * g.inward < -1 || (fabs(g.ay) > 1.5 && fabs(g.ay) > fabs(g.ax)))) g.inward = 0;   // an ordinary scroll near the edge
+            if (g.inward) { if (g.ax * g.inward > 8) { act(g.inward < 0 ? A_NOTIF : slideLeft); g.inward = 0; g.multi = g.moved = true; } prev = *f; return; }
             double D = hypot(f->c[0].x - f->c[1].x, f->c[0].y - f->c[1].y); if (g.d0 == 0) g.d0 = g.dist = hypot(prev.c[0].x - prev.c[1].x, prev.c[0].y - prev.c[1].y);
             double spread = fabs(D - g.d0), slide = hypot(g.ax, g.ay);
             if (on[G_ZOOM] && !g.scrolling && !g.zooming && spread > 3 && spread > 1.5 * slide) { g.zooming = g.moved = true; g.dist = D; zoomEvent(0, 1); }
@@ -651,6 +665,26 @@ static int selftest(void) {
     reset(); for (int i = 0; i < 8; i++) feed(1, (double[][2]){{ 150, 6 }}, 0); feed(0, NULL, 0);
     CHECK("corner switched off = left click", ONLY(A_NONE, 0) && nClick[0] == 1);
     edgeUp[0] = upL; cornerAct[1] = cR;
+    reset(); for (int i = 0; i < 30; i++) feed(2, (double[][2]){{ 130 - i, 50 }, { 150 - i, 50 }}, 0); feed(1, (double[][2]){{ 100, 50 }}, 0); feed(1, (double[][2]){{ 95, 50 }}, 0); feed(0, NULL, 0);
+    CHECK("two fingers in from the right edge = notifications only", ONLY(A_NOTIF, 1) && QUIET);
+    reset(); for (int i = 0; i < 30; i++) feed(2, (double[][2]){{ 130, 80 - i }, { 150, 80 - i }}, 0); feed(0, NULL, 0);
+    CHECK("scrolling along the right edge still scrolls", ONLY(A_NONE, 0) && sumScrollY < -200);
+    reset(); for (int i = 0; i < 30; i++) feed(2, (double[][2]){{ 110 - i, 50 }, { 130 - i, 50 }}, 0); feed(0, NULL, 0);
+    CHECK("two fingers left away from the edge still scroll", ONLY(A_NONE, 0) && sumScrollX < -200);
+    reset(); for (int i = 0; i < 30; i++) feed(2, (double[][2]){{ 5 + i, 50 }, { 25 + i, 50 }}, 0); feed(1, (double[][2]){{ 35, 50 }}, 0); feed(0, NULL, 0);
+    CHECK("two fingers in from the left edge = Spotlight only", ONLY(A_SPOTLIGHT, 1) && QUIET);
+    reset(); for (int i = 0; i < 30; i++) feed(2, (double[][2]){{ 5, 80 - i }, { 25, 80 - i }}, 0); feed(0, NULL, 0);
+    CHECK("scrolling along the left edge still scrolls", ONLY(A_NONE, 0) && sumScrollY < -200);
+    slideLeft = A_NONE; reset(); for (int i = 0; i < 30; i++) feed(2, (double[][2]){{ 5 + i, 50 }, { 25 + i, 50 }}, 0); feed(0, NULL, 0); slideLeft = A_SPOTLIGHT;
+    CHECK("left edge slide switched off scrolls", ONLY(A_NONE, 0) && sumScrollX > 200);
+    threeDrag = true;
+    reset(); for (int i = 0; i < 30; i++) feed(i == 15 ? 2 : 3, F4(i, i, 0), 0); held = heldButton == 0; feed(2, F4(30, 30, 0), 0); feed(1, F4(30, 30, 0), 0); feed(0, NULL, 0);
+    CHECK("three-finger drag = one press held, pointer moves", held && nClick[0] == 1 && heldButton == -1 && nMove > 10 && !nSwipe && !nScroll && !nClick[1] && ONLY(A_NONE, 0));
+    reset(); for (int i = 0; i < 40; i++) feed(i < 12 ? 3 : 4, F4(i, 0, 0), 0); feed(0, NULL, 0);
+    CHECK("three-finger drag: a late fourth finger changes tab", nAct[A_NEXTTAB] >= 1 && heldButton == -1);
+    reset(); for (int i = 0; i < 8; i++) feed(3, F4(0, 0, 0), 0); feed(0, NULL, 0);
+    CHECK("three-finger drag: tap is still a middle click", ONLY(A_NEWTAB, 1) && QUIET);
+    threeDrag = false;
 #define M(b, x, y, o) mouseReport((uint8_t[]){ b, (uint8_t)(x), (uint8_t)(y), 0 }, 4, T += 0.008, o)
     reset(); for (int i = 0; i < 20; i++) M(0, 5, 0, false);
     CHECK("mouse mode: slide moves pointer", nMove > 10 && !nScroll);
