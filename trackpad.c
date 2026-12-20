@@ -89,8 +89,34 @@ static void button(int b, bool down) {
 
 // ---- shortcuts ----
 enum { A_NONE, A_VOLUP, A_VOLDOWN, A_MUTE, A_NEWTAB, A_SHOT, A_NEXTTAB, A_PREVTAB, A_MINIMIZE, A_SMARTZOOM, A_APP, A_LIGHTUP, A_LIGHTDOWN, A_COUNT };
-static const char *actionNames[] = { "", "volume-up", "volume-down", "mute", "middle-click", "screenshot", "next-tab", "previous-tab", "minimize", "smart-zoom", "open-app", "brighter", "darker" };
-static const char *cornerApp = "/System/Applications/Launchpad.app";
+static const char *actionNames[] = { "none", "volume-up", "volume-down", "mute", "middle-click", "screenshot", "next-tab", "previous-tab", "minimize", "smart-zoom", "open-app", "brighter", "darker" };
+
+// ---- settings: written by the settings app (Settings.swift), read again each time it says they changed ----
+#define PREFS CFSTR("local.amazon-touchpad")
+enum { G_DESKTOPS, G_OVERVIEW, G_TABS, G_MINIMIZE, G_APPS, G_ZOOM, G_SMARTZOOM, G_MIDDLE, G_SHOT, G_COUNT };
+static NSString *const gestureKeys[] = { @"desktops", @"overview", @"tabs", @"minimize", @"apps", @"zoom", @"smartZoom", @"middleClick", @"screenshot" };
+static bool on[G_COUNT] = { [0 ... G_COUNT - 1] = true };
+static int edgeUp[2] = { A_LIGHTUP, A_VOLUP }, edgeDown[2] = { A_LIGHTDOWN, A_VOLDOWN }, cornerAct[2] = { A_APP, A_MUTE };   // left, right
+static NSString *cornerApp = @"/System/Applications/Launchpad.app";
+
+static id pref(NSString *k, Class type) { id v = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)k, PREFS)); return [v isKindOfClass:type] ? v : nil; }
+static double number(NSString *k, double missing) { NSNumber *v = pref(k, NSNumber.class); return v ? v.doubleValue : missing; }
+static void loadSettings(void) {
+    CFPreferencesAppSynchronize(PREFS);
+    pointerSpeed = fmin(fmax(number(@"pointer", 1), 0.25), 4); scrollSpeed = fmin(fmax(number(@"scroll", 1), 0.25), 4);
+    tapToClick = number(@"tap", 1);
+    for (int i = 0; i < G_COUNT; i++) on[i] = number(gestureKeys[i], 1);
+    for (int i = 0; i < 2; i++) {
+        NSString *edge = pref(i ? @"edgeRight" : @"edgeLeft", NSString.class) ?: (i ? @"volume" : @"brightness");
+        bool volume = [edge isEqual:@"volume"], bright = [edge isEqual:@"brightness"];
+        edgeUp[i] = volume ? A_VOLUP : bright ? A_LIGHTUP : A_NONE; edgeDown[i] = volume ? A_VOLDOWN : bright ? A_LIGHTDOWN : A_NONE;
+        NSString *corner = pref(i ? @"cornerRight" : @"cornerLeft", NSString.class) ?: (i ? @"mute" : @"open-app");
+        cornerAct[i] = A_NONE; for (int a = 1; a < A_COUNT; a++) if ([corner isEqual:@(actionNames[a])]) cornerAct[i] = a;
+    }
+    cornerApp = pref(@"cornerApp", NSString.class) ?: @"/System/Applications/Launchpad.app";
+}
+static void setStatus(CFStringRef s) { CFPreferencesSetAppValue(CFSTR("status"), s, PREFS); CFPreferencesAppSynchronize(PREFS); }
+
 static long nAct[A_COUNT];
 static void key(CGKeyCode k, CGEventFlags fl) {
     for (int d = 1; d >= 0; d--) { CGEventRef e = CGEventCreateKeyboardEvent(src, k, d); CGEventSetFlags(e, fl); CGEventPost(kCGHIDEventTap, e); CFRelease(e); }
@@ -168,7 +194,7 @@ static void act(int a) {
             AXUIElementRef app = AXUIElementCreateApplication(pid); AXUIElementSetMessagingTimeout(app, 0.5); CFTypeRef w = NULL;
             if (!AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute, &w) && w) { AXUIElementSetAttributeValue(w, kAXMinimizedAttribute, kCFBooleanTrue); CFRelease(w); }
             CFRelease(app); } break;
-        case A_APP: [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:@(cornerApp)]]; break;
+        case A_APP: [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:cornerApp]]; break;
     } }
 }
 
@@ -291,7 +317,7 @@ static int pickButton(const Frame *f) { return pairOf(f) && g.pairT > 0.03; }   
 static void handle(const Frame *f) {
     nFrames++; if (f->n > maxFingersSeen) maxFingersSeen = f->n;
     double dt = f->t - prev.t; if (dt <= 0.0005 || dt > 0.1) dt = 0.008;
-    if (f->n && !g.active) { momentumStop(); memset(&g, 0, sizeof g); g.active = true; g.t0 = f->t; g.scrollEnd = -1; g.x0 = f->c[0].x; g.y0 = g.ey = f->c[0].y; g.side = g.x0 > PAD_W - EDGE_MM ? 1 : g.x0 < EDGE_MM ? -1 : 0; g.edge = f->n == 1 && g.side; }
+    if (f->n && !g.active) { momentumStop(); memset(&g, 0, sizeof g); g.active = true; g.t0 = f->t; g.scrollEnd = -1; g.x0 = f->c[0].x; g.y0 = g.ey = f->c[0].y; g.side = g.x0 > PAD_W - EDGE_MM ? 1 : g.x0 < EDGE_MM ? -1 : 0; g.edge = f->n == 1 && g.side && edgeUp[g.side > 0]; }
     if (f->n > g.maxN) g.maxN = f->n;
 
     double sx = 0, sy = 0, bx = 0, by = 0, best = -1; int m = 0; Contact was[MAXC], is[MAXC];
@@ -320,12 +346,12 @@ static void handle(const Frame *f) {
             double dx = sx / m, dy = sy / m, dr = spreadOf(is, m) - spreadOf(was, m); g.mx += dx; g.my += dy; g.grow += dr;
             double slide = hypot(g.mx, g.my), grow = fabs(g.grow); bool four = g.fingers >= 4;
             if (!g.axis && !g.tabs && f->t - g.land > (four ? 0.015 : 0.045)) {
-                if (four && grow > 5 && grow > slide) { g.axis = 3; g.ofs = copysign(0.02, -g.grow); }
+                if (four && grow > 5 && grow > slide) { if (on[G_APPS]) { g.axis = 3; g.ofs = copysign(0.02, -g.grow); } }
                 else if (slide > (four ? 5 : 3) && slide > grow) {
                     bool hor = fabs(g.mx) > fabs(g.my); g.moved = true;
-                    if (four && hor) { g.tabs = true; g.step = copysign(TAB_MM * 0.6, g.mx) - dx; }
-                    else if (four && g.my > 0) { if (g.my > 12) { g.done = true; act(A_MINIMIZE); } }
-                    else { g.axis = hor ? 1 : 2; g.ofs = copysign(0.02, (hor ? -g.mx : -g.my) * (naturalScroll || !hor ? 1 : -1)); }
+                    if (four && hor) { if (on[G_TABS]) { g.tabs = true; g.step = copysign(TAB_MM * 0.6, g.mx) - dx; } }
+                    else if (four && g.my > 0) { if (on[G_MINIMIZE] && g.my > 12) { g.done = true; act(A_MINIMIZE); } }
+                    else if (on[hor ? G_DESKTOPS : G_OVERVIEW]) { g.axis = hor ? 1 : 2; g.ofs = copysign(0.02, (hor ? -g.mx : -g.my) * (naturalScroll || !hor ? 1 : -1)); }
                 }
                 if (g.axis) { g.ov = 0; g.axisT = f->t; g.moved = true; swipeEvent(g.axis, g.ofs, 0, 1); }
             } else if (g.axis) {
@@ -348,7 +374,7 @@ static void handle(const Frame *f) {
             double dx = sx / 2, dy = sy / 2; g.ax += dx; g.ay += dy;
             double D = hypot(f->c[0].x - f->c[1].x, f->c[0].y - f->c[1].y); if (g.d0 == 0) g.d0 = g.dist = hypot(prev.c[0].x - prev.c[1].x, prev.c[0].y - prev.c[1].y);
             double spread = fabs(D - g.d0), slide = hypot(g.ax, g.ay);
-            if (!g.scrolling && !g.zooming && spread > 3 && spread > 1.5 * slide) { g.zooming = g.moved = true; g.dist = D; zoomEvent(0, 1); }
+            if (on[G_ZOOM] && !g.scrolling && !g.zooming && spread > 3 && spread > 1.5 * slide) { g.zooming = g.moved = true; g.dist = D; zoomEvent(0, 1); }
             if (g.zooming) { if (D != g.dist) zoomEvent((D - g.dist) / 45, 2); g.dist = D; }
             bool start = !g.scrolling && !g.zooming && slide > 0.8 && spread < 1.5 * slide;
             if (start) { g.scrolling = true; g.vx = g.vy = 0; g.lock = fabs(g.ay) > 2 * fabs(g.ax) ? 1 : fabs(g.ax) > 2 * fabs(g.ay) ? 2 : 0; }
@@ -367,7 +393,7 @@ static void handle(const Frame *f) {
         g.ax = g.ay = g.d0 = 0;
         bool settling = g.scrollEnd > 0 && f->t - g.scrollEnd < 0.15; // last finger leaving after a scroll
         if (f->n == 1 && m == 1 && g.edge) {                     // right edge volume, left edge brightness, unless the finger leaves sideways
-            int up_ = g.side > 0 ? A_VOLUP : A_LIGHTUP, down_ = g.side > 0 ? A_VOLDOWN : A_LIGHTDOWN; g.mx += sx; g.my += sy;
+            int up_ = edgeUp[g.side > 0], down_ = edgeDown[g.side > 0]; g.mx += sx; g.my += sy;
             if (g.edge == 1 && fabs(g.mx) > 3 && fabs(g.mx) > fabs(g.my)) g.edge = 0;
             else if (g.edge == 1 && fabs(g.my) > 3) { g.edge = 2; g.moved = true; g.ey = f->c[0].y; act(g.my < 0 ? up_ : down_); }
             else if (g.edge == 2) while (fabs(f->c[0].y - g.ey) >= VOL_MM) { bool up = f->c[0].y < g.ey; act(up ? up_ : down_); g.ey += up ? -VOL_MM : VOL_MM; }
@@ -383,15 +409,14 @@ static void handle(const Frame *f) {
         multiEnd();
         if (tapToClick && !g.moved && !g.clicked && f->t - g.t0 < 0.22) {
             if (g.maxN == 2 && g.pairT < 0.02) g.maxN = 1;       // a second finger only brushed the pad
-            bool top = g.y0 < CORNER_MM;
+            int corner = g.y0 >= CORNER_MM ? A_NONE : g.x0 < CORNER_MM ? cornerAct[0] : g.x0 > PAD_W - CORNER_MM ? cornerAct[1] : A_NONE;
             if (g.maxN == 2 && pendingRight >= 0) { pendingRight = -1; act(A_SMARTZOOM); }
             else {
                 rightFlush();
-                if (g.maxN == 2) pendingRight = f->t;
-                else if (g.maxN == 3) act(A_NEWTAB);
-                else if (g.maxN >= 4) act(A_SHOT);
-                else if (top && g.x0 < CORNER_MM) act(A_APP);
-                else if (top && g.x0 > PAD_W - CORNER_MM) act(A_MUTE);
+                if (g.maxN == 2) { pendingRight = f->t; if (!on[G_SMARTZOOM]) rightFlush(); }   // no double tap to wait for
+                else if (g.maxN == 3) { if (on[G_MIDDLE]) act(A_NEWTAB); }
+                else if (g.maxN >= 4) { if (on[G_SHOT]) act(A_SHOT); }
+                else if (corner) act(corner);
                 else { button(0, true); button(0, false); }
             }
         }
@@ -452,7 +477,7 @@ static bool parse(const uint8_t *r, CFIndex len, double t, Frame *f) {
 }
 
 // ---- device ----
-static IOHIDManagerRef mgr; static IOHIDDeviceRef pad; static double lastModeSet = -10;
+static IOHIDManagerRef mgr; static IOHIDDeviceRef pad; static double lastModeSet = -10; static bool paused;   // paused: the pad is a plain mouse, driven by macOS
 static uint8_t bufs[2][257];
 static int prop(IOHIDDeviceRef d, CFStringRef k) { int v = 0; CFTypeRef r = IOHIDDeviceGetProperty(d, k); if (r) CFNumberGetValue(r, kCFNumberIntType, &v); return v; }
 
@@ -470,7 +495,16 @@ static void handshake(void) {
     IOReturn r1 = IOHIDDeviceGetReport(pad, kIOHIDReportTypeFeature, 9, b, &l); l = sizeof b;
     IOReturn r2 = IOHIDDeviceGetReport(pad, kIOHIDReportTypeFeature, 1, b, &l);
     printf("handshake: caps 0x%x certificate 0x%x\n", r1, r2);
-    setMode(3);
+    setMode(paused ? 0 : 3);
+}
+static void letGo(void) {                                        // end whatever the fingers were doing
+    momentumStop(); gestureEnd(); scrollEnd(0, false); if (heldButton >= 0) button(heldButton, false);
+    memset(&prev, 0, sizeof prev); memset(&g, 0, sizeof g); pendingRight = -1;
+}
+static void showStatus(void) { setStatus(!pad ? CFSTR("unplugged") : paused ? CFSTR("paused") : CFSTR("running")); }
+static void settingsChanged(CFNotificationCenterRef c, void *o, CFNotificationName n, const void *s, CFDictionaryRef i) {
+    loadSettings(); bool p = number(@"paused", 0); if (p == paused) return;
+    paused = p; letGo(); setMode(paused ? 0 : 3); showStatus();
 }
 static long nMouse; static bool noRetry;
 static void onTouch(void *c, IOReturn r, void *s, IOHIDReportType ty, uint32_t id, uint8_t *rep, CFIndex len) {
@@ -480,6 +514,7 @@ static void onTouch(void *c, IOReturn r, void *s, IOHIDReportType ty, uint32_t i
 }
 static void onMouse(void *c, IOReturn r, void *s, IOHIDReportType ty, uint32_t id, uint8_t *rep, CFIndex len) {
     if (mouseMode) { mouseReport(rep, len, now(), CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & kCGEventFlagMaskAlternate); return; }
+    if (paused) return;
     if (++nMouse == 1 || nMouse % 200 == 0) printf("still in mouse mode (%ld reports)\n", nMouse);
     if (!noRetry && now() - lastModeSet > 1) setMode(3);                     // pad fell back to mouse mode (sleep, reset)
 }
@@ -492,16 +527,16 @@ static void added(void *c, IOReturn r, void *s, IOHIDDeviceRef d) {
     if (o) return;
     IOHIDDeviceRegisterInputReportCallback(d, bufs[touch], sizeof bufs[touch], touch ? onTouch : onMouse, NULL);
     if (mouseMode) pad = d;
-    if (touch) { pad = d; nMouse = 0; handshake(); }
+    if (touch) { pad = d; nMouse = 0; handshake(); showStatus(); }
 }
 static void removed(void *c, IOReturn r, void *s, IOHIDDeviceRef d) {
     if (d != pad) return;
-    pad = NULL; momentumStop(); gestureEnd(); scrollEnd(0, false); if (heldButton >= 0) button(heldButton, false);
-    memset(&prev, 0, sizeof prev); memset(&g, 0, sizeof g); puts("touchpad unplugged");
+    pad = NULL; letGo(); showStatus(); puts("touchpad unplugged");
 }
 static void quit(void) {
-    momentumStop(); gestureEnd(); scrollEnd(0, false); if (heldButton >= 0) button(heldButton, false);
+    letGo();
     if (!mouseMode) setMode(0);
+    setStatus(NULL);
     printf("mouse reports=%ld ", mRep);
     printf("frames=%ld maxFingers=%ld move=%ld scroll=%ld inertia=%ld left=%ld right=%ld\n", nFrames, maxFingersSeen, nMove, nScroll, nMomentum, nClick[0], nClick[1]);
     exit(0);
@@ -603,6 +638,19 @@ static int selftest(void) {
     CHECK("fourth finger landing late still minimizes", ONLY(A_MINIMIZE, 1) && QUIET);
     reset(); for (int i = 0; i < 30; i++) feed(3, (double[][2]){{ 60, 50 + i }, { 80, 48 + i }, { 100, 50 + i }}, 0); feed(0, NULL, 0);
     CHECK("three fingers down = windows of the app", ONLY(A_NONE, 0) && QUIET && lastSwipeAxis == 2 && lastSwipeOfs < -0.3);
+    memset(on, 0, sizeof on);
+    reset(); for (int i = 0; i < 40; i++) feed(4, F4(i, 0, 0), 0); feed(0, NULL, 0); for (int i = 0; i < 40; i++) feed(4, F4(0, i, 0), 0); feed(0, NULL, 0); for (int i = 0; i < 30; i++) feed(4, F4(0, 0, i), 0); feed(0, NULL, 0);
+    for (int i = 0; i < 30; i++) feed(3, F4(i, 0, 0), 0); feed(0, NULL, 0); for (int i = 0; i < 30; i++) feed(3, F4(0, -i, 0), 0); feed(0, NULL, 0); for (int n = 3; n < 5; n++) { for (int i = 0; i < 8; i++) feed(n, F4(0, 0, 0), 0); feed(0, NULL, 0); }
+    for (int i = 0; i < 30; i++) feed(2, (double[][2]){{ 70 - i * .5, 50 }, { 80 + i * .5, 50 }}, 0); feed(0, NULL, 0);
+    CHECK("gestures switched off do nothing", ONLY(A_NONE, 0) && QUIET && !nSwipe);
+    reset(); for (int i = 0; i < 6; i++) feed(2, (double[][2]){{ 60, 50 }, { 80, 50 }}, 0); feed(0, NULL, 0);
+    CHECK("without smart zoom the right click is immediate", nClick[1] == 1);
+    memset(on, 1, sizeof on); int upL = edgeUp[0], cR = cornerAct[1]; edgeUp[0] = cornerAct[1] = A_NONE;
+    reset(); for (int i = 0; i < 30; i++) feed(1, (double[][2]){{ 4, 80 - i }}, 0); feed(0, NULL, 0);
+    CHECK("edge switched off moves the pointer", ONLY(A_NONE, 0) && nMove > 10);
+    reset(); for (int i = 0; i < 8; i++) feed(1, (double[][2]){{ 150, 6 }}, 0); feed(0, NULL, 0);
+    CHECK("corner switched off = left click", ONLY(A_NONE, 0) && nClick[0] == 1);
+    edgeUp[0] = upL; cornerAct[1] = cR;
 #define M(b, x, y, o) mouseReport((uint8_t[]){ b, (uint8_t)(x), (uint8_t)(y), 0 }, 4, T += 0.008, o)
     reset(); for (int i = 0; i < 20; i++) M(0, 5, 0, false);
     CHECK("mouse mode: slide moves pointer", nMove > 10 && !nScroll);
@@ -635,17 +683,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--slide") && i + 1 < argc) {   // post one synthetic horizontal two-finger slide, pixels per step
             src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState); double d = atof(argv[i + 1]);
             for (int k = 0; k < 26; k++) { scroll(d, 0, k ? 2 : 1, 0); usleep(12000); } scroll(0, 0, 4, 0); usleep(200000); return 0; }
-        else if (!strcmp(argv[i], "--corner-app") && i + 1 < argc) cornerApp = argv[++i];
         else if (!strcmp(argv[i], "--service")) service = true;
         else if (!strcmp(argv[i], "--asked")) asked = true;
         else if (!strcmp(argv[i], "--verbose")) verbose = true;
         else if (!strcmp(argv[i], "--mouse")) mouseMode = true;
         else if (!strcmp(argv[i], "--no-retry")) noRetry = true;
-        else if (!strcmp(argv[i], "--no-tap")) tapToClick = false;
         else if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atof(argv[++i]);
-        else if (!strcmp(argv[i], "--pointer") && i + 1 < argc) pointerSpeed = atof(argv[++i]);
-        else if (!strcmp(argv[i], "--scroll") && i + 1 < argc) scrollSpeed = atof(argv[++i]);
-        else { fprintf(stderr, "usage: trackpad [--pointer 1.0] [--scroll 1.0] [--no-tap] [--seconds N] [--verbose] [--selftest]\n"); return 2; }
+        else { fprintf(stderr, "usage: trackpad [--seconds N] [--verbose] [--selftest]\n"); return 2; }
     }
     // Without both permissions, leave the pad in mouse mode so the pointer keeps working.
     bool post = CGPreflightPostEventAccess(), listen = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted;
@@ -653,6 +697,7 @@ int main(int argc, char **argv) {
     if ((!post || !listen) && !asked) { if (!post) CGRequestPostEventAccess(); if (!listen) IOHIDRequestAccess(kIOHIDRequestTypeListenEvent); }
     if (!post || !listen) {
         if (!service) return 3;
+        setStatus(CFSTR("permission"));
         char self[4096]; uint32_t n = sizeof self; _NSGetExecutablePath(self, &n);   // ask once, then look again every 3 s in a fresh process
         char *av[argc + 2]; memcpy(av, argv, argc * sizeof *av); int k = argc; if (!asked) av[k++] = "--asked"; av[k] = NULL;   // same options as before
         sleep(3); execv(self, av); return 3;
@@ -661,6 +706,10 @@ int main(int argc, char **argv) {
     Boolean has = false; Boolean nat = CFPreferencesGetAppBooleanValue(CFSTR("com.apple.swipescrolldirection"), kCFPreferencesAnyApplication, &has);
     naturalScroll = has ? nat : true;
     src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState); CGEventSourceSetLocalEventsSuppressionInterval(src, 0);
+
+    CFPreferencesSetAppValue(CFSTR("paused"), NULL, PREFS);       // a restart always brings the gestures back
+    loadSettings(); showStatus();
+    CFNotificationCenterAddObserver(CFNotificationCenterGetDistributedCenter(), NULL, settingsChanged, CFSTR("local.amazon-touchpad.changed"), NULL, CFNotificationSuspensionBehaviorDeliverImmediately);
 
     mgr = IOHIDManagerCreate(NULL, 0); int vid = VID, pid = PID;
     CFMutableDictionaryRef q = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);

@@ -1,6 +1,6 @@
-# Amazon Basics touchpad on macOS
+# PadGlisse: Amazon Basics touchpad on macOS
 
-Makes the **Amazon Basics wired USB-C touchpad** (USB ID `248a:8278`) work like a real trackpad on a hackintosh: two-finger scrolling with inertia, zoom, desktop switching, Mission Control and more. Without this, macOS only treats it as a basic mouse.
+Makes the **Amazon Basics wired USB-C touchpad** (USB ID `248a:8278`) work like a real trackpad on a hackintosh: two-finger scrolling with inertia, zoom, desktop switching, Mission Control and more. Without this, macOS only treats it as a basic mouse. **PadGlisse**, the menu bar app, changes the speed and the gestures.
 
 *[Résumé en français](#en-français) plus bas.*
 
@@ -32,7 +32,7 @@ bash install.sh
 
 Turn on **Trackpad Amazon** in System Settings > Privacy & Security > Accessibility. It starts by itself at every login.
 
-To change the speed, run it again with options, such as `bash install.sh --pointer 1.5 --scroll 1.2`. macOS then asks for the permission again.
+**3. Change the settings.** Click the hand icon in the menu bar to set the speed, turn gestures on or off, choose what the edges and corners do, or pause the trackpad (it then works as a plain mouse). Changes apply at once. The icon comes from **PadGlisse** in `~/Applications`; tick "Open at login" to keep it after a restart.
 
 ## Gestures
 
@@ -41,7 +41,7 @@ To change the speed, run it again with options, such as `bash install.sh --point
 | 1 | tap | click |
 | 1 | slide on the right edge | volume |
 | 1 | slide on the left edge | brightness of the screen under the pointer |
-| 1 | tap the top left corner | open an app (`--corner-app /path/to/App.app`, default Launchpad) |
+| 1 | tap the top left corner | open an app (Launchpad unless you choose another) |
 | 1 | tap the top right corner | mute |
 | 2 | slide | scroll, with inertia; left or right for previous or next page |
 | 2 | tap | right click |
@@ -72,6 +72,8 @@ The touchpad starts as a mouse and switches to Windows Precision Touchpad mode o
 1. `opencore/patch.py` adds an OpenCore patch so that `IOUSBHostHIDDevice::setProtocol` returns without sending anything. **This applies to every USB input device**, not only the touchpad. A small kext without code attaches the standard driver to the touchpad.
 2. `trackpad.c` switches the touchpad to touchpad mode, reads up to five fingers, and posts the same kind of events that an Apple trackpad produces.
 
+3. `Settings.swift` is the menu bar app. It writes the preferences and tells the running program to read them again.
+
 ## Problems
 
 - **Nothing happens:** look at `~/Library/Logs/trackpad-amazon.log`. `accessibility=0` means that the permission is missing. `still in mouse mode` means that the patch is not active.
@@ -95,6 +97,7 @@ Il faut un hackintosh Intel avec OpenCore et macOS 15. C'est testé sur une seul
 
 1. Montez la partition EFI, lancez `sudo python3 opencore/patch.py /Volumes/EFI/EFI/OC`, puis redémarrez.
 2. Lancez `bash install.sh`, puis activez **Trackpad Amazon** dans Réglages > Confidentialité et sécurité > Accessibilité.
+3. Cliquez sur l'icône de main dans la barre des menus pour régler la vitesse, les gestes, les bords et les coins, ou mettre en pause.
 
 ## License
 
