@@ -4,6 +4,8 @@ Makes the **Amazon Basics wired USB-C touchpad** (USB ID `248a:8278`) work like 
 
 *[Résumé en français](#en-français) plus bas.*
 
+<img src="padglisse.png" width="322" alt="PadGlisse settings panel: speed sliders, one checkbox per gesture, and menus for the edges and corners">
+
 ## Before you start
 
 - **Only this touchpad is supported.** Check that System Information > USB shows vendor `0x248a`, product `0x8278`.
