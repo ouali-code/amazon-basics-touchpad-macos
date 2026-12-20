@@ -51,9 +51,12 @@ Turn on **Trackpad Amazon** in System Settings > Privacy & Security > Accessibil
 | 2 | tap | right click |
 | 2 | double tap | smart zoom |
 | 2 | pinch or spread | zoom |
+| 2 | slide in from the right edge | Notification Center |
+| 2 | slide in from the left edge | Spotlight (or Control Center, or an app) |
 | 3 | left or right | change desktop |
 | 3 | up | Mission Control |
 | 3 | down | windows of the current app (see below) |
+| 3 | any direction, if turned on in PadGlisse | drag windows and text (replaces the three gestures above) |
 | 3 | tap | middle click |
 | 4 | left or right | change tab |
 | 4 | up | Mission Control |
