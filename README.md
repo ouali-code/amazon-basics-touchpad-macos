@@ -1,5 +1,7 @@
 # PadGlisse: Amazon Basics touchpad on macOS
 
+**Sold as “not compatible with macOS”. Now it works.**
+
 Makes the **Amazon Basics wired USB-C touchpad** (USB ID `248a:8278`) work like a real trackpad on a hackintosh: two-finger scrolling with inertia, zoom, desktop switching, Mission Control and more. Without this, macOS only treats it as a basic mouse. **PadGlisse**, the menu bar app, changes the speed and the gestures.
 
 *[Résumé en français](#en-français) plus bas.*
