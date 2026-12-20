@@ -1,0 +1,5 @@
+/build/
+.DS_Store
+config.plist*
+*.log
+*.pcap
