@@ -90,7 +90,7 @@ static void button(int b, bool down) {
 // ---- shortcuts ----
 enum { A_NONE, A_VOLUP, A_VOLDOWN, A_MUTE, A_NEWTAB, A_SHOT, A_NEXTTAB, A_PREVTAB, A_MINIMIZE, A_SMARTZOOM, A_APP, A_LIGHTUP, A_LIGHTDOWN, A_COUNT };
 static const char *actionNames[] = { "", "volume-up", "volume-down", "mute", "middle-click", "screenshot", "next-tab", "previous-tab", "minimize", "smart-zoom", "open-app", "brighter", "darker" };
-static const char *cornerApp = "/Applications/Claude.app";
+static const char *cornerApp = "/System/Applications/Launchpad.app";
 static long nAct[A_COUNT];
 static void key(CGKeyCode k, CGEventFlags fl) {
     for (int d = 1; d >= 0; d--) { CGEventRef e = CGEventCreateKeyboardEvent(src, k, d); CGEventSetFlags(e, fl); CGEventPost(kCGHIDEventTap, e); CFRelease(e); }
@@ -242,7 +242,7 @@ static void momentumTick(double t) {
 static Frame prev;
 static struct { bool active, scrolling, moved, clicked; int maxN, lock; double t0, travel[8], ax, ay, vx, vy, lastMove, scrollEnd, pressTravel;
     bool multi, zooming; int axis; double mx, my, ofs, ov, d0, dist;
-    int fingers, side, edge; bool tabs, done; double grow, land, axisT, x0, y0, ey, step; } g;
+    int fingers, side, edge; bool tabs, done; double pairT, grow, land, axisT, x0, y0, ey, step; } g;
 #define SWIPE_MM 55.0                                            // finger travel for one full desktop
 static void gestureEnd(void) {
     if (g.axis) { swipeEvent(g.axis, g.ofs, g.ov, 4); g.axis = 0; }
@@ -255,7 +255,7 @@ static void gestureEnd(void) {
 #define CORNER_MM 14.0
 #define DOUBLE_TAP 0.25
 static double pendingRight = -1;                                 // a right click waits: a second tap turns it into smart zoom
-static void rightFlush(void) { if (pendingRight < 0) return; pendingRight = -1; button(1, true); button(1, false); }
+static void rightFlush(void) { if (pendingRight < 0) return; pendingRight = -1; if (!dryRun) puts("right click: two-finger tap"); button(1, true); button(1, false); }
 static void tapTick(double t) {
     if (pendingRight < 0 || t - pendingRight < DOUBLE_TAP) return;
     if (g.active && !g.moved && t - g.t0 < 0.22) return;         // maybe the second tap
@@ -279,15 +279,14 @@ static void scrollEnd(double t, bool inertia) {
     if (inertia && t - g.lastMove < 0.05) momentumStart(g.vx, g.vy);
 }
 
-static int pickButton(const Frame *f) {
-    const Contact *low = NULL; int above = 0;
-    for (int i = 0; i < f->n; i++) if (!low || f->c[i].y > low->y) low = &f->c[i];
-    if (!low) return 0;
-    for (int i = 0; i < f->n; i++) if (&f->c[i] != low && low->y - f->c[i].y > 25) above++;
-    bool bottom = low->y > PAD_H * 0.78;
-    if (f->n == 2 && !(bottom && above)) return 1;               // two-finger click
-    return bottom && low->x > PAD_W * 0.5;                       // lower right corner
+// Two fingers side by side, like a hand does it: not a thumb, a palm or a finger resting elsewhere.
+static bool pairOf(const Frame *f) {
+    if (f->n != 2) return false;
+    double dx = fabs(f->c[0].x - f->c[1].x), dy = fabs(f->c[0].y - f->c[1].y);
+    for (int i = 0; i < 2; i++) if (f->c[i].x < 5 || f->c[i].x > PAD_W - 5 || f->c[i].y > PAD_H - 4) return false;   // palm on the rim
+    return hypot(dx, dy) < 60 && dy < 30;
 }
+static int pickButton(const Frame *f) { return pairOf(f) && g.pairT > 0.03; }   // one finger is always a left click, wherever it is
 
 static void handle(const Frame *f) {
     nFrames++; if (f->n > maxFingersSeen) maxFingersSeen = f->n;
@@ -304,8 +303,9 @@ static void handle(const Frame *f) {
         if (d > best) { best = d; bx = dx; by = dy; }
     }
 
+    if (pairOf(f) && prev.n == 2) g.pairT += dt;
     if (f->button && !prev.button) {
-        scrollEnd(f->t, false); momentumStop(); g.clicked = true; g.pressTravel = 0; button(pickButton(f), true);
+        scrollEnd(f->t, false); momentumStop(); g.clicked = true; g.pressTravel = 0; int b = pickButton(f); if (b && !dryRun) printf("right click: two-finger press, %.0f mm apart\n", hypot(f->c[0].x - f->c[1].x, f->c[0].y - f->c[1].y)); button(b, true);
     } else if (!f->button && prev.button && heldButton >= 0) button(heldButton, false);
 
     if (f->n >= 3 && !f->button) {                               // three or four fingers: desktops, Mission Control
@@ -382,6 +382,7 @@ static void handle(const Frame *f) {
     if (!f->n && g.active) {
         multiEnd();
         if (tapToClick && !g.moved && !g.clicked && f->t - g.t0 < 0.22) {
+            if (g.maxN == 2 && g.pairT < 0.02) g.maxN = 1;       // a second finger only brushed the pad
             bool top = g.y0 < CORNER_MM;
             if (g.maxN == 2 && pendingRight >= 0) { pendingRight = -1; act(A_SMARTZOOM); }
             else {
@@ -532,7 +533,17 @@ static int selftest(void) {
     reset(); feed(1, (double[][2]){{ 30, 105 }}, 0); feed(1, (double[][2]){{ 30, 105 }}, 1); feed(1, (double[][2]){{ 30, 105 }}, 0); feed(0, NULL, 0);
     CHECK("press lower left = one left click", nClick[0] == 1 && !nClick[1] && heldButton == -1);
     reset(); feed(1, (double[][2]){{ 130, 105 }}, 0); feed(1, (double[][2]){{ 130, 105 }}, 1); feed(1, (double[][2]){{ 130, 105 }}, 0); feed(0, NULL, 0);
-    CHECK("press lower right = one right click", nClick[1] == 1 && !nClick[0] && heldButton == -1);
+    CHECK("press lower right = one left click", nClick[0] == 1 && !nClick[1] && heldButton == -1);
+    reset(); for (int i = 0; i < 10; i++) feed(2, (double[][2]){{ 60, 50 }, { 80, 52 }}, i > 6); feed(0, NULL, 0);
+    CHECK("two-finger press = one right click", nClick[1] == 1 && !nClick[0] && heldButton == -1);
+    reset(); for (int i = 0; i < 10; i++) feed(2, (double[][2]){{ 60, 50 }, { 153, 90 }}, i > 6); feed(0, NULL, 0);
+    CHECK("press with the palm on the rim = left click", nClick[0] == 1 && !nClick[1]);
+    reset(); for (int i = 0; i < 10; i++) feed(2, (double[][2]){{ 90, 45 }, { 60, 95 }}, i > 6); feed(0, NULL, 0);
+    CHECK("press with the thumb resting = left click", nClick[0] == 1 && !nClick[1]);
+    reset(); for (int i = 0; i < 8; i++) feed(i == 4 ? 2 : 1, (double[][2]){{ 60, 50 }, { 80, 50 }}, i > 3); feed(0, NULL, 0);
+    CHECK("press while a finger brushes the pad = left click", nClick[0] == 1 && !nClick[1]);
+    reset(); for (int i = 0; i < 8; i++) feed(i == 4 ? 2 : 1, (double[][2]){{ 60, 50 }, { 80, 50 }}, 0); feed(0, NULL, 0); tapTick(T + 1);
+    CHECK("tap while a finger brushes the pad = left click", nClick[0] == 1 && !nClick[1]);
     reset(); feed(1, (double[][2]){{ 30, 105 }}, 1); for (int i = 0; i < 20; i++) feed(2, (double[][2]){{ 30, 105 }, { 60 + i, 50 }}, 1); bool held = heldButton == 0; feed(0, NULL, 0);
     CHECK("thumb press + finger = drag, not scroll", held && nMove > 10 && !nScroll && heldButton == -1);
     reset(); for (int i = 0; i < 30; i++) feed(3, (double[][2]){{ 90 - i, 50 }, { 110 - i, 48 }, { 130 - i, 50 }}, 0); feed(2, (double[][2]){{ 60, 50 }, { 80, 48 }}, 0); feed(2, (double[][2]){{ 55, 50 }, { 75, 48 }}, 0); feed(1, (double[][2]){{ 50, 50 }}, 0); feed(1, (double[][2]){{ 45, 50 }}, 0); feed(0, NULL, 0);

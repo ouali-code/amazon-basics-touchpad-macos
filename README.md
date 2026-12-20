@@ -41,7 +41,7 @@ To change the speed, run it again with options, such as `bash install.sh --point
 | 1 | tap | click |
 | 1 | slide on the right edge | volume |
 | 1 | slide on the left edge | brightness of the screen under the pointer |
-| 1 | tap the top left corner | open an app (`--corner-app /path/to/App.app`, default Claude) |
+| 1 | tap the top left corner | open an app (`--corner-app /path/to/App.app`, default Launchpad) |
 | 1 | tap the top right corner | mute |
 | 2 | slide | scroll, with inertia; left or right for previous or next page |
 | 2 | tap | right click |
