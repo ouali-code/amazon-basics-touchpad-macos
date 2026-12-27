@@ -1,9 +1,13 @@
-#!/bin/sh
-# Builds the trackpad program and its settings app, and runs the self test (nothing is posted to the system).
+#!/bin/bash
 set -e
-cd "$(dirname "$0")"; mkdir -p build
-clang -x objective-c -fobjc-arc -fblocks -O2 -Wall -o build/trackpad trackpad.c \
-  -framework AppKit -framework ApplicationServices -framework IOKit -framework CoreFoundation
-build/trackpad --selftest > build/selftest.txt || { grep FAIL build/selftest.txt; exit 1; }
-swiftc -parse-as-library -O -o build/settings Settings.swift
-echo "Built, self test passed."
+cd "$(dirname "$0")"
+mkdir -p build
+
+clang -O1 -Wall -fsanitize=address,undefined -o build/selftest \
+  tests/*.c src/{gestures,motion,drawing,report,keyboard}.c -framework Carbon
+build/selftest > build/selftest.txt || { grep FAIL build/selftest.txt; exit 1; }
+
+clang -fobjc-arc -O2 -Wall -o build/trackpad src/*.c src/*.m \
+  -framework AppKit -framework Carbon -framework IOKit
+swiftc -parse-as-library -O -o build/settings app/*.swift
+echo "Built, $(grep -c '^ok' build/selftest.txt) tests passed."

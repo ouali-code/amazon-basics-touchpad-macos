@@ -6,7 +6,7 @@ Makes the **Amazon Basics wired USB-C touchpad** (USB ID `248a:8278`) work like 
 
 *[Résumé en français](#en-français) plus bas.*
 
-<img src="padglisse.png" width="322" alt="PadGlisse settings panel: speed sliders, one checkbox per gesture, and menus for the edges and corners">
+<img src="padglisse.png" width="330" alt="PadGlisse panel: a drawing of the touchpad with a button on each edge and corner, one switch per gesture, and two speed sliders">
 
 ## Before you start
 
@@ -36,7 +36,7 @@ bash install.sh
 
 Turn on **Trackpad Amazon** in System Settings > Privacy & Security > Accessibility. It starts by itself at every login.
 
-**3. Change the settings.** Click the hand icon in the menu bar to set the speed, turn gestures on or off, choose what the edges and corners do, or pause the trackpad (it then works as a plain mouse). Changes apply at once. The icon comes from **PadGlisse** in `~/Applications`; tick "Open at login" to keep it after a restart.
+**3. Change the settings.** Click the hand icon in the menu bar. Click an edge or a corner of the drawn touchpad to choose what it does, point at a gesture to see how to make it, and turn off the ones you do not want. You can also change the speed, or pause the touchpad (it then works as a plain mouse). Changes apply at once. The icon comes from **PadGlisse** in `~/Applications`; tick "Open at login" to keep it after a restart.
 
 ## Gestures
 
@@ -46,7 +46,7 @@ Turn on **Trackpad Amazon** in System Settings > Privacy & Security > Accessibil
 | 1 | slide on the right edge | volume |
 | 1 | slide on the left edge | brightness of the screen under the pointer |
 | 1 | tap the top left corner | open an app (Launchpad unless you choose another) |
-| 1 | tap the top right corner | mute |
+| 1 | tap the top right corner | mute (or dictation with [Handy](https://github.com/cjpais/Handy), or another action) |
 | 2 | slide | scroll, with inertia; left or right for previous or next page |
 | 2 | tap | right click |
 | 2 | double tap | smart zoom |
@@ -77,9 +77,22 @@ Brightness uses DDC/CI, so the monitor has to support it. It was tested on two e
 The touchpad starts as a mouse and switches to Windows Precision Touchpad mode on request. macOS sends it a HID `SET_PROTOCOL` request at startup, and that locks it in mouse mode. Linux does not send this request.
 
 1. `opencore/patch.py` adds an OpenCore patch so that `IOUSBHostHIDDevice::setProtocol` returns without sending anything. **This applies to every USB input device**, not only the touchpad. A small kext without code attaches the standard driver to the touchpad.
-2. `trackpad.c` switches the touchpad to touchpad mode, reads up to five fingers, and posts the same kind of events that an Apple trackpad produces.
+2. The program in `src/` switches the touchpad to touchpad mode, reads up to five fingers, and posts the same kind of events that an Apple trackpad produces.
+3. **PadGlisse**, in `app/`, is the menu bar app. It writes the preferences and tells the running program to read them again.
 
-3. `Settings.swift` is the menu bar app. It writes the preferences and tells the running program to read them again.
+| File | What it does |
+|---|---|
+| `src/device.c` | finds the touchpad and switches its mode |
+| `src/report.c` | turns the bytes of a report into finger positions |
+| `src/gestures.c` | decides which gesture the fingers are making |
+| `src/motion.c` | pointer, clicks, scrolling and inertia |
+| `src/output.m` | posts the events to macOS |
+| `src/actions.m`, `src/brightness.m` | volume, tabs, windows, brightness |
+| `src/drawing.c`, `src/padgriffe.c` | sends drawn letters to PadGriffe, if it is running |
+| `src/settings.m` | reads the preferences |
+| `tests/` | plays fake fingers and checks the result |
+
+`./build.sh` runs the tests, then builds the program and the app. The tests cover the gestures. The parts that talk to macOS (permissions, brightness, the real touchpad) are checked by hand.
 
 ## Problems
 
