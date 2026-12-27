@@ -109,5 +109,3 @@ Il faut un hackintosh Intel avec OpenCore et macOS 15. C'est testé sur une seul
 ## License
 
 [MIT](LICENSE). No warranty: you change your boot configuration at your own risk. This project is not affiliated with Amazon or Apple.
-
-Written with the help of [Claude Code](https://claude.com/claude-code).
